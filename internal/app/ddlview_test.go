@@ -426,6 +426,28 @@ func TestDDLPopupNeedsNoPage(t *testing.T) {
 	}
 }
 
+func TestDDLWrapsTableAndIndex(t *testing.T) {
+	a, _ := ddlApp(t, ddlOrderWith)
+	keys(t, a, "fH")
+	inner := ui.TextBox{}.Inner(a.popupBox())
+	long := "CREATE INDEX " + strings.Repeat("x", inner.Dx()*inner.Dy()-len("CREATE INDEX ")) + "TAIL ON t (id);"
+	for _, index := range []bool{false, true} {
+		if index {
+			a.ddl.text = long
+		} else {
+			a.ddl.conn.ddl[idOf(a.ddl.table)] = ddlText{text: long, got: true}
+		}
+		feed(t, a, "gg")
+		if !strings.Contains(a.render().String(), "CREATE INDEX") {
+			t.Fatal("missing first line")
+		}
+		feed(t, a, "G")
+		if a.ddl.top != 1 || !strings.Contains(a.render().String(), "TAIL ON t (id);") {
+			t.Errorf("index=%v: last wrapped line missing at top %d", index, a.ddl.top)
+		}
+	}
+}
+
 // What the table's box does not take it must not leak to: a click inside it is
 // not outside, the keys of an input under it are none of its, and its box is 40
 // by 8 where the window is small (F9.8).

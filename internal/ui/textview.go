@@ -19,6 +19,44 @@ type TextView struct {
 	Top    int
 }
 
+// Wrap inserts display breaks without re-tokenizing SQL split inside a
+// string or comment. The original colors follow the bytes they belong to.
+func (v TextView) Wrap(width int) TextView {
+	if width < 1 || len(v.Text) <= width {
+		return v
+	}
+	var text strings.Builder
+	var colors []color.Color
+	start, x := 0, 0
+	for i := 0; i < len(v.Text); {
+		gr, _ := firstGrapheme(v.Text[i:])
+		if strings.Contains(gr, "\n") {
+			x = 0
+		} else {
+			w := Width(Printable(gr))
+			if x > 0 && x+w > width {
+				text.WriteString(v.Text[start:i])
+				text.WriteByte('\n')
+				if v.Colors != nil {
+					colors = append(colors, v.Colors[start:i]...)
+					colors = append(colors, nil)
+				}
+				start, x = i, 0
+			}
+			x += w
+		}
+		i += len(gr)
+	}
+	if start != 0 {
+		text.WriteString(v.Text[start:])
+		v.Text = text.String()
+		if v.Colors != nil {
+			v.Colors = append(colors, v.Colors[start:]...)
+		}
+	}
+	return v
+}
+
 // Lines is how many rows the text takes whole.
 func (v TextView) Lines() int { return strings.Count(v.Text, "\n") + 1 }
 

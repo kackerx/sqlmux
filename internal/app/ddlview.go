@@ -88,6 +88,15 @@ func (a *App) wantPopupDDL() tea.Cmd {
 // in dim until the DDL is in, the error as it came, the DDL in SQL's colors
 // (the palette's preview has the same).
 func (a *App) ddlContent() (ui.TextView, string) {
+	v, title := a.ddlSource()
+	// Drawing and scrolling must count the same rows after a resize.
+	if a.ddl.col == "" {
+		v = v.Wrap(ui.TextBox{}.Inner(a.popupBox()).Dx())
+	}
+	return v, title
+}
+
+func (a *App) ddlSource() (ui.TextView, string) {
 	d := a.ddl
 	c, t := d.conn, d.table
 	if d.text != "" {
