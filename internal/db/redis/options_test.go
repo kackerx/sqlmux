@@ -2,10 +2,19 @@ package redis
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"io"
+	"math/big"
 	"net"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kackerx/sqlmux/internal/db"
 )
@@ -34,6 +43,99 @@ func TestOptions(t *testing.T) {
 	d := db.Dialer{Dial: func(context.Context, string, string) (net.Conn, error) { return nil, net.ErrClosed }}
 	if opt, _ = options(db.WithDialer(ctx, d), "rediss://example.com", ""); opt.Dialer == nil || opt.TLSConfig == nil {
 		t.Errorf("through an ssh, and TLS for rediss: %+v", opt)
+	}
+}
+
+func TestOptionsRedissOverSSHPerformsTLSHandshake(t *testing.T) {
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "redis.test"},
+		DNSNames:     []string{"redis.test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+
+	serverTLS := &tls.Config{
+		Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}},
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", serverTLS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	serverErr := make(chan error, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			serverErr <- err
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 4)
+		if _, err := io.ReadFull(conn, buf); err != nil {
+			serverErr <- err
+			return
+		}
+		_, err = conn.Write([]byte("PONG"))
+		serverErr <- err
+	}()
+
+	var dialedAddr string
+	d := db.Dialer{
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialedAddr = addr
+			var nd net.Dialer
+			return nd.DialContext(ctx, "tcp", ln.Addr().String())
+		},
+	}
+
+	opt, err := options(db.WithDialer(context.Background(), d), "rediss://redis.test:6380/0", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt.TLSConfig.RootCAs = pool
+
+	conn, err := opt.Dialer(context.Background(), "tcp", opt.Addr)
+	if err != nil {
+		t.Fatalf("rediss over ssh dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	if dialedAddr != "redis.test:6380" {
+		t.Fatalf("expected SSH dialer target redis.test:6380, got %q", dialedAddr)
+	}
+	if _, ok := conn.(*tls.Conn); !ok {
+		t.Fatalf("expected *tls.Conn, got %T", conn)
+	}
+	if _, err := conn.Write([]byte("PING")); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 4)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		t.Fatal(err)
+	}
+	if string(reply) != "PONG" {
+		t.Fatalf("got %q, want PONG", reply)
+	}
+	if err := <-serverErr; err != nil {
+		t.Fatalf("server error: %v", err)
 	}
 }
 
