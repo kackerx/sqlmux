@@ -7,8 +7,10 @@ package redis
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -73,7 +75,22 @@ func options(ctx context.Context, dsn, password string) (*goredis.Options, error
 	opt.DialTimeout, opt.ReadTimeout, opt.WriteTimeout = connectTimeout, -1, -1
 	opt.ClientName = "sqlmux"
 	if d, ok := db.DialerOf(ctx); ok { // through ssh (F15.2)
-		opt.Dialer = d.Dial
+		if tlsConf := opt.TLSConfig; tlsConf != nil {
+			opt.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := d.Dial(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				tc := tls.Client(conn, tlsConf.Clone())
+				if err := tc.HandshakeContext(ctx); err != nil {
+					_ = conn.Close()
+					return nil, err
+				}
+				return tc, nil
+			}
+		} else {
+			opt.Dialer = d.Dial
+		}
 	}
 	return opt, nil
 }
